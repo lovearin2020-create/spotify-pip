@@ -31,8 +31,11 @@ struct ContentView: View {
     var body: some View {
         let s = model.settings
         let sp = model.spotify
+        let acct = model.account
         NavigationStack {
             Form {
+                AccountSection(acct: acct)
+
                 // ───────── 미리보기와 PiP ─────────
                 Section {
                     PiPPreview(view: model.pip.view)
@@ -117,15 +120,20 @@ struct ContentView: View {
                 }
 
                 // ───────── 화면 구성 ─────────
-                Section("화면 구성") {
+                Section {
                     Picker("표시 내용", selection: Binding(get: { s.layout }, set: { s.layout = $0 })) {
                         ForEach(PiPLayout.allCases) { Text($0.name).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .disabled(!acct.plan.lyrics)
+                } header: {
+                    Text("화면 구성")
+                } footer: {
+                    if !acct.plan.lyrics { Text("무료 플랜은 곡 정보만 보여 줍니다. 가사는 Pro 요금제부터 볼 수 있습니다.") }
                 }
 
                 // ───────── 테마 ─────────
-                Section("추천 색 테마") {
+                Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(Themes.all) { th in
@@ -135,6 +143,12 @@ struct ContentView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    .disabled(!acct.plan.themes)
+                    .opacity(acct.plan.themes ? 1 : 0.4)
+                } header: {
+                    Text("추천 색 테마")
+                } footer: {
+                    if !acct.plan.themes { Text("추천 색 테마는 Pro 요금제부터 쓸 수 있습니다.") }
                 }
 
                 // ───────── 가사 ─────────
@@ -193,5 +207,81 @@ struct ThemeChip: View {
         }
         .padding(5)
         .background(RoundedRectangle(cornerRadius: 11).stroke(selected ? Color.green : Color.gray.opacity(0.3), lineWidth: selected ? 2 : 1))
+    }
+}
+
+struct PlanChip: View {
+    let text: String
+    let color: Color
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.heavy))
+            .padding(.horizontal, 9).padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.85)))
+            .foregroundStyle(.white)
+    }
+}
+
+/// LyricOverlay 계정 (로그인, 가입, 요금제)
+struct AccountSection: View {
+    @ObservedObject var acct: AccountService
+    @State private var email = ""
+    @State private var password = ""
+    @State private var code = ""
+
+    var body: some View {
+        Section {
+            if acct.loggedIn {
+                HStack { Text("이메일").foregroundStyle(.secondary); Spacer(); Text(acct.session?.email ?? "") }
+                HStack {
+                    Text("요금제").foregroundStyle(.secondary)
+                    Spacer()
+                    if acct.trial { PlanChip(text: "무료 체험", color: .blue) }
+                    PlanChip(text: acct.plan.name, color: acct.plan == .free ? .gray : .green)
+                }
+                if let u = acct.untilText {
+                    HStack { Text("이용 기간").foregroundStyle(.secondary); Spacer(); Text(u).font(.footnote) }
+                }
+                Button("요금제 새로 고침") { Task { await acct.refresh() } }
+                if acct.plan == .free {
+                    Link("구매 문의 (카카오톡 오픈채팅)", destination: AccountService.contactURL)
+                }
+                Button("로그아웃", role: .destructive) { acct.logout() }
+            } else if acct.pendingEmail != nil {
+                TextField("인증번호", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .font(.system(.title3, design: .monospaced))
+                Button("인증하기") { Task { await acct.verify(code: code) } }
+                    .fontWeight(.bold)
+                    .disabled(acct.busy || code.trimmed.isEmpty)
+                Button("처음으로 돌아가기") { acct.cancelVerify() }
+            } else {
+                TextField("이메일", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("비밀번호", text: $password)
+                    .textContentType(.password)
+                Button("로그인") { Task { await acct.login(email: email.trimmed, password: password) } }
+                    .fontWeight(.bold)
+                    .disabled(acct.busy || email.trimmed.isEmpty || password.isEmpty)
+                Button("회원가입 (인증번호 받기)") { Task { await acct.signUp(email: email.trimmed, password: password) } }
+                    .disabled(acct.busy || email.trimmed.isEmpty || password.count < 6)
+            }
+        } header: {
+            Text("LyricOverlay 계정")
+        } footer: {
+            if let m = acct.message {
+                Text(m).foregroundStyle(.orange)
+            } else if acct.loggedIn && acct.plan == .free {
+                Text("무료 플랜은 곡 제목과 가수, 재생 바만 보입니다. Pro 요금제부터 가사와 앨범 아이콘, 추천 색 테마를 쓸 수 있습니다. PC 프로그램과 같은 계정, 같은 요금제입니다.")
+            } else if acct.loggedIn {
+                Text("PC 프로그램과 같은 계정, 같은 요금제입니다.")
+            } else {
+                Text("PC 프로그램에서 쓰는 LyricOverlay 계정으로 로그인해 주세요. 새로 가입하면 Pro 요금제를 3일 동안 무료로 체험할 수 있습니다. 비밀번호는 PC 프로그램의 로그인 창에서 찾을 수 있습니다.")
+            }
+        }
     }
 }

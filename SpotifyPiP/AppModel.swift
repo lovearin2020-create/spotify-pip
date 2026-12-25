@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     let spotify = SpotifyService()
     let lyrics = LyricsService()
     let pip = PiPManager()
+    let account = AccountService()
 
     @Published private(set) var art: UIImage? = nil
     private var artURL: String? = nil
@@ -17,7 +18,7 @@ final class AppModel: ObservableObject {
         lyrics.sources = { [unowned self] in self.settings.enabledSources }
 
         // 하위 객체가 바뀌면 화면도 새로 그립니다.
-        for p in [settings.objectWillChange, spotify.objectWillChange, lyrics.objectWillChange, pip.objectWillChange] {
+        for p in [settings.objectWillChange, spotify.objectWillChange, lyrics.objectWillChange, pip.objectWillChange, account.objectWillChange] {
             p.receive(on: RunLoop.main).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         }
 
@@ -37,6 +38,12 @@ final class AppModel: ObservableObject {
             .sink { [weak self] on in self?.pip.setAutoStart(on) }
             .store(in: &bag)
 
+        account.$storedPlan
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.planChanged() } }
+            .store(in: &bag)
+
         pip.state = { [unowned self] in self.renderState() }
         pip.onSetPlaying = { [unowned self] play in self.spotify.setPlaying(play) }
     }
@@ -44,11 +51,12 @@ final class AppModel: ObservableObject {
     func start() {
         pip.setup(autoStart: settings.autoPiP)
         spotify.start()
+        account.start()
     }
 
     private func trackChanged(_ t: Track?) {
         pip.playbackChanged(paused: !(t?.playing ?? false))
-        if let t { lyrics.request(t) } else { lyrics.clear() }
+        if let t, account.plan.lyrics { lyrics.request(t) } else { lyrics.clear() }
         let url = t?.imageUrl
         if url != artURL {
             artURL = url
@@ -63,15 +71,27 @@ final class AppModel: ObservableObject {
 
     func renderState() -> RenderState {
         var notice: String? = nil
-        if !spotify.loggedIn { notice = "앱에서 Spotify에 로그인해 주세요." }
+        let plan = account.plan
+        if !account.loggedIn { notice = "앱에서 LyricOverlay 계정으로 로그인해 주세요." }
+        else if !spotify.loggedIn { notice = "앱에서 Spotify에 로그인해 주세요." }
         else if let l = spotify.limitText { notice = l }
-        return RenderState(track: spotify.loggedIn ? spotify.track : nil, art: art, lyrics: lyrics.current,
-                           theme: settings.theme, layout: settings.layout,
+        // Free 는 곡 정보만, 기본 테마로 보여 줍니다.
+        return RenderState(track: account.loggedIn && spotify.loggedIn ? spotify.track : nil,
+                           art: plan.albumArt ? art : nil,
+                           lyrics: plan.lyrics ? lyrics.current : nil,
+                           theme: plan.themes ? settings.theme : Themes.all[0],
+                           layout: plan.lyrics ? settings.layout : .info,
                            offsetMs: Int(settings.offsetMs), notice: notice)
+    }
+
+    /// 요금제가 바뀌면 지금 곡 가사를 다시 찾습니다.
+    func planChanged() {
+        if account.plan.lyrics, let t = spotify.track { lyrics.request(t) }
     }
 
     var lyricsStatusText: String {
         guard let t = spotify.track else { return "" }
+        if !account.plan.lyrics { return "가사는 Pro 요금제부터 볼 수 있습니다." }
         guard let L = lyrics.current, L.trackId == t.id else { return "가사를 기다리고 있습니다." }
         let from = L.source.flatMap { Providers.names[$0] }.map { "\($0)에서 " } ?? ""
         var s: String
